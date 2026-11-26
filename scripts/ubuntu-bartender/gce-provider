@@ -33,6 +33,15 @@ function build-provider-destroy {
   gcloud compute instances delete "$1" --zone="$GCE_ZONE" --delete-disks=all --quiet
 }
 
+build-provider-exists() {
+  local names
+  if ! names=$(gcloud compute instances list --zones="$GCE_ZONE" --filter="name=$1" --format='value(name)'); then
+    printf 'error: failed to check whether %s exists on GCE\n' "$1" >&2
+    exit 1
+  fi
+  grep -qxF -- "$1" <<< "$names"
+}
+
 function build-provider-create {
   key_dir="$temp_dir/keys"
   echo "Generating SSH key in $key_dir"
@@ -52,6 +61,8 @@ function build-provider-create {
      --zone="$GCE_ZONE" \
      --format='csv[no-heading](EXTERNAL_IP)'
   )
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
 
   _wait-instance-connectable
 }

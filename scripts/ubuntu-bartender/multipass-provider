@@ -10,8 +10,19 @@ function build-provider-destroy {
   multipass delete -p "$1"
 }
 
+build-provider-exists() {
+  local instances
+  if ! instances=$(multipass list --format csv); then
+    printf 'error: failed to check whether %s exists on Multipass\n' "$1" >&2
+    exit 1
+  fi
+  awk -F, -v name="$1" 'NR > 1 && $1 == name { found = 1 } END { exit !found }' <<< "$instances"
+}
+
 function build-provider-create {
   multipass launch --disk $LOCAL_VM_DISK_SIZE --memory $LOCAL_VM_MEM_SIZE --name "$1" $MULTIPASS_IMAGE
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
 }
 
 function build-provider-upload {

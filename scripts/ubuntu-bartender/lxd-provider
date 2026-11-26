@@ -26,11 +26,22 @@ function build-provider-destroy {
   lxc delete -f "$1"
 }
 
+build-provider-exists() {
+  local names
+  if ! names=$(lxc list -c n --format csv); then
+    printf 'error: failed to check whether %s exists on LXD\n' "$1" >&2
+    exit 1
+  fi
+  grep -qxF -- "$1" <<< "$names"
+}
+
 function build-provider-create {
   lxc launch --vm "$LXD_IMAGE" "$1" \
     --config limits.cpu="${LXD_CPU}" \
     --config limits.memory="${LOCAL_VM_MEM_SIZE}iB" \
     --device root,size="${LOCAL_VM_DISK_SIZE}iB"
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
 
   _wait_agent_start "$1"
 }
