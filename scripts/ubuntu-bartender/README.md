@@ -29,7 +29,7 @@ of an Ubuntu image build with Ubuntu Bartender:
 - Manages the lifecycle of a VM in which the image build is run
 - Collects the dependencies of an Ubuntu Old Fashioned image build
 - Runs an Ubuntu Old Fashioned image build
-- Downloads any artifacts produced by the build
+- Downloads any artifacts produced by the build, or uploads them to GCS
 
 #### [Ubuntu Old Fashioned][1]
 - Manages the lifecycle of an LXD container in which the image build is run
@@ -173,6 +173,46 @@ Example:
  --subproject base \
  --image-target gce
 ```
+
+##### Uploading artifacts to GCS
+
+Instead of downloading a tarball, the GCE instance can upload the build output straight to GCS,
+each file as its own object, with `--gcs-output-prefix`. `--name` replaces the random petname, so
+you know where the artifacts will land:
+
+```
+ ubuntu-bartender \
+ --build-provider gce \
+ --gce-service-account builder@my-project.iam.gserviceaccount.com \
+ --gcs-output-prefix gs://my-bucket/builds/ \
+ --name noble-gce-1 \
+ --livecd-rootfs-branch ubuntu/noble \
+ -- \
+ --series noble \
+ --project ubuntu-cpc \
+ --subproject base \
+ --image-target gce
+```
+
+This uploads `gs://my-bucket/builds/noble-gce-1/livecd.ubuntu-cpc.gce.tar.gz`
+and the rest of the build output. The disk tarball can be passed to
+`gcloud compute images create --source-uri` as it is.
+
+The VM gets the `storage-rw` scope in addition to the default scopes. Grant the VM's service
+account `roles/storage.objectUser` on the destination bucket. Reusing a build name replaces
+objects with the same names. Also grant `storage.buckets.get`, for example through
+`roles/storage.bucketViewer`, so `gcloud` can check whether to use parallel composite uploads.
+Without that permission, `gcloud` can log a bucket-check error and fall back to a regular upload.
+
+You need `roles/iam.serviceAccountUser` on the service account. Without `--gce-service-account`,
+GCE uses the project's default Compute Engine service account.
+
+Before starting the build, the VM writes and deletes an empty object at
+`<prefix><name>/.bartender-write-check`. If either command fails, the build stops.
+
+The prefix is used as is, so `gs://my-bucket/builds/test-` uploads to
+`gs://my-bucket/builds/test-noble-gce-1/`. It must include at least the slash after the bucket
+name. Without `--name`, the artifacts go under `<prefix><petname>-ubuntu-on-the-rocks/`.
 
 ## ARM builds
 ARM is growing in support, and there is demand for builds. However, most of us do not have an ARM based daily driver for development. Thankfully, AWS and GCE have come to the rescue!

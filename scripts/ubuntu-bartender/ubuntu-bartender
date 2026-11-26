@@ -93,6 +93,9 @@ OUTPUT_PREFIX=
 # a petname with -ubuntu-bartender and -ubuntu-on-the-rocks suffixes.
 NAME=
 
+# GCS prefix to upload the outputs to instead of downloading a tarball (GCE only)
+GCS_OUTPUT_PREFIX=
+
 # Parse the name of the script to see if we can infer some variables
 
 maybe_series=$(basename $0 | cut -d'-' -f2)
@@ -308,6 +311,19 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
     --gce-service-account <email>           Service account the GCE instance runs as.
                                             Value: ${GCE_SERVICE_ACCOUNT:-project default}
 
+    --gcs-output-prefix <gs://bucket/[prefix]>
+                                            Have the GCE instance upload each build output
+                                            file as its own object under <prefix><name>/
+                                            (<prefix><petname>-ubuntu-on-the-rocks/
+                                            without --name) instead of downloading a
+                                            tarball. The build name is appended directly:
+                                            with --name foo, gs://bucket/builds/ gives
+                                            gs://bucket/builds/foo/, while gs://bucket/test-
+                                            gives gs://bucket/test-foo/.
+                                            Requires --build-provider gce.
+                                            The instance is given the storage-rw scope.
+                                            Value: ${GCS_OUTPUT_PREFIX:-None}
+
     --temp-dir-loc                          Parent folder to build the temp dir used
                                             by bartender; note that this must be
                                             a directory that multipass (a strictly-
@@ -495,6 +511,14 @@ do
       GCE_SERVICE_ACCOUNT=$2
       shift
       ;;
+    --gcs-output-prefix)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      GCS_OUTPUT_PREFIX=$2
+      shift
+      ;;
     --isa-tag)
       ISA_TAG="$2"
       shift
@@ -571,6 +595,18 @@ if [[ -z $NAME ]] && ! command -v petname >/dev/null; then
   exit 1
 fi
 
+gcs_prefix_re='^gs://[^/]+/'
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  if [[ $BUILD_PROVIDER != gce ]]; then
+    printf 'error: --gcs-output-prefix requires --build-provider gce\n' >&2
+    exit 1
+  fi
+  if [[ ! $GCS_OUTPUT_PREFIX =~ $gcs_prefix_re ]]; then
+    printf 'error: --gcs-output-prefix must be of the form gs://<bucket>/[prefix]\n' >&2
+    exit 1
+  fi
+fi
+
 AWS_AMI_NAME_FILTER="ubuntu/images-testing/hvm-ssd-gp3/ubuntu-noble-daily-${AWS_ARCH}-server-*"
 
 # Verify that the specified build provider is available and ready
@@ -635,6 +671,21 @@ then
 fi
 
 build-provider-create $bartender_name
+
+# Verify gcloud and write access to the target now rather than after the build
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  gcs_dest=$GCS_OUTPUT_PREFIX$output_name/
+  gcs_probe=$gcs_dest.bartender-write-check
+  echo "Checking write access to $gcs_dest..."
+  if ! build-provider-run "$bartender_name" -- sudo gcloud storage cp --no-user-output-enabled - "$gcs_probe" </dev/null; then
+    printf 'error: cannot write to %s from %s\n' "$gcs_dest" "$bartender_name" >&2
+    exit 1
+  fi
+  if ! build-provider-run "$bartender_name" -- sudo gcloud storage rm --no-user-output-enabled "$gcs_probe"; then
+    printf 'error: cannot remove probe object %s from %s\n' "$gcs_probe" "$bartender_name" >&2
+    exit 1
+  fi
+fi
 
 (
   echo "Preparing ingredients... in $temp_dir"
@@ -792,6 +843,11 @@ echo "(See progress in $log_file)"
 set -o pipefail
 build-provider-run $bartender_name -- bash mix-old-fashioned </dev/null |& tee "$log_file" >$log_console
 
-echo "Pouring $drink_name..."
-build-provider-run $bartender_name -- sudo tar czf drink.tar.gz build.output
-build-provider-download $bartender_name drink.tar.gz $drink_name
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  echo "Pouring into $gcs_dest..."
+  build-provider-run "$bartender_name" -- sudo gcloud storage cp 'build.output/*' "$gcs_dest"
+else
+  echo "Pouring $drink_name..."
+  build-provider-run "$bartender_name" -- sudo tar czf drink.tar.gz build.output
+  build-provider-download "$bartender_name" drink.tar.gz "$drink_name"
+fi

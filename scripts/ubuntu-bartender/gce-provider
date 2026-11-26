@@ -64,6 +64,10 @@ function build-provider-create {
   if [[ -n $GCE_SERVICE_ACCOUNT ]]; then
     create_args+=(--service-account="$GCE_SERVICE_ACCOUNT")
   fi
+  if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+    # The default scopes only allow reading from GCS
+    create_args+=(--scopes=default,storage-rw)
+  fi
   ip_addr=$(gcloud compute instances create "$1" "${create_args[@]}")
   # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
   instance_created=true
