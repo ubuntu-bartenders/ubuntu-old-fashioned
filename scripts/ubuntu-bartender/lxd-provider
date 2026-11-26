@@ -44,5 +44,5 @@ function build-provider-download {
 }
 
 function build-provider-run {
-  lxc exec $@
+  lxc exec "$@"
 }

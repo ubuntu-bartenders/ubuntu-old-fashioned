@@ -99,8 +99,10 @@ function build-provider-download {
 }
 
 function build-provider-run {
-  args=$(echo -- $@ | sed 's/.*--//')
-  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- $args
+  # Skip the instance name and --. SSH needs one command string quoted for the remote shell.
+  local cmd
+  printf -v cmd '%q ' "${@:3}"
+  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- "$cmd"
 }
 
 function set-key-opt() {
