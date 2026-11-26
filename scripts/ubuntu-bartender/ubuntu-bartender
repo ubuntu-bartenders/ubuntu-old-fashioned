@@ -36,7 +36,7 @@
 
 # The Ubuntu Bartender requires the following executables to be in the PATH:
 
-dependencies="petname git"
+dependencies=git
 
 # Which we verify before moving on:
 
@@ -88,6 +88,10 @@ TEMP_DIR_LOC=$HOME
 
 # Prefix for output (tarball and log) paths
 OUTPUT_PREFIX=
+
+# Name of the build, used as is for the instance and all outputs. Defaults to
+# a petname with -ubuntu-bartender and -ubuntu-on-the-rocks suffixes.
+NAME=
 
 # Parse the name of the script to see if we can infer some variables
 
@@ -239,6 +243,17 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
     --no-cleanup                            Don't tear down the build provider
                                             after the build completes.
                                             Value: Cleanup? $SHOULD_CLEANUP
+
+    --name <name>                           Use <name> for the instance and as the base
+                                            name for the local log and tarball.
+                                            --output-prefix still applies to both local
+                                            filenames. Use 1-63 lowercase letters,
+                                            digits or hyphens. Start with a letter and
+                                            end with a letter or digit.
+                                            Without --name, the instance and log use
+                                            <petname>-ubuntu-bartender and the tarball
+                                            uses <petname>-ubuntu-on-the-rocks.
+                                            Value: ${NAME:-random petname}
 
     --aws-ami-name-filter <image-name>      Filter for finding an AWS ami by name
                                             defaults to Noble AMD64. This is
@@ -410,6 +425,14 @@ do
     --no-cleanup)
       SHOULD_CLEANUP=NO
       ;;
+    --name)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      NAME=$2
+      shift
+      ;;
     --aws-ami-name-filter)
       AWS_AMI_NAME_FILTER="$2"
       shift
@@ -524,6 +547,18 @@ then
   BUILD_PROVIDER="gce"
 fi
 
+# A DNS label, which is what GCE, LXD and Multipass accept as instance names
+name_re='^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+if [[ -n $NAME && ! $NAME =~ $name_re ]]; then
+  printf 'error: --name must be 1-63 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen\n' >&2
+  exit 1
+fi
+
+if [[ -z $NAME ]] && ! command -v petname >/dev/null; then
+  printf 'error: petname not found in PATH; install it or pass --name\n' >&2
+  exit 1
+fi
+
 AWS_AMI_NAME_FILTER="ubuntu/images-testing/hvm-ssd-gp3/ubuntu-noble-daily-${AWS_ARCH}-server-*"
 
 # Verify that the specified build provider is available and ready
@@ -554,8 +589,15 @@ fi
 
 # Let's build all the things!
 
-bartender_name=$(petname)-ubuntu-bartender
-drink_name=${OUTPUT_PREFIX}${bartender_name/-bartender/-on-the-rocks.tar.gz}
+if [[ -n $NAME ]]; then
+  bartender_name=$NAME
+  output_name=$NAME
+else
+  pet=$(petname)
+  bartender_name=$pet-ubuntu-bartender
+  output_name=$pet-ubuntu-on-the-rocks
+fi
+drink_name=$OUTPUT_PREFIX$output_name.tar.gz
 
 if build-provider-exists "$bartender_name"; then
   printf 'error: name %s is already in use on %s\n' "$bartender_name" "$BUILD_PROVIDER" >&2
