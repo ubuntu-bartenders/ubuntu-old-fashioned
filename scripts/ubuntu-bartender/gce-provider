@@ -51,16 +51,20 @@ function build-provider-create {
   printf "ubuntu:%s" "$(cat $temp_dir/keys/ubuntu.pub)" > "$temp_dir/keys/metadata"
 
   echo "Creating $1 on GCE..."
-  ip_addr=$(gcloud compute instances create "$1" \
-     --image-family="$GCE_IMAGE_FAMILY" \
-     --image-project ubuntu-os-cloud \
-     --metadata-from-file=ssh-keys="$temp_dir/keys/metadata" \
-     --boot-disk-size=50GB \
-     --boot-disk-type=pd-ssd \
-     --machine-type="$GCE_MACHINE_TYPE" \
-     --zone="$GCE_ZONE" \
-     --format='csv[no-heading](EXTERNAL_IP)'
+  local -a create_args=(
+    --image-family="$GCE_IMAGE_FAMILY"
+    --image-project=ubuntu-os-cloud
+    --metadata-from-file=ssh-keys="$temp_dir/keys/metadata"
+    --boot-disk-size=50GB
+    --boot-disk-type=pd-ssd
+    --machine-type="$GCE_MACHINE_TYPE"
+    --zone="$GCE_ZONE"
+    --format='csv[no-heading](EXTERNAL_IP)'
   )
+  if [[ -n $GCE_SERVICE_ACCOUNT ]]; then
+    create_args+=(--service-account="$GCE_SERVICE_ACCOUNT")
+  fi
+  ip_addr=$(gcloud compute instances create "$1" "${create_args[@]}")
   # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
   instance_created=true
 

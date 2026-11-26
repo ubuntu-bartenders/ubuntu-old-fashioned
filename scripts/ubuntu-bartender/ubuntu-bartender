@@ -162,6 +162,7 @@ GCE_ARM_BUILD=false
 GCE_IMAGE_FAMILY="ubuntu-2404-lts-amd64"
 GCE_MACHINE_TYPE="n2-standard-2"
 GCE_ZONE="us-central1-a" # Low CO2 region with both ARM64 and AMD64 instances available
+GCE_SERVICE_ACCOUNT=
 
 # We also pull in explicitly set variables on the command line
 
@@ -303,6 +304,9 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
 
     --gce-arm-build                         Short hand switch for safe arm64 defaults in GCE
                                             (This overrides both --gce-machine-type *and* --gce-image-family)
+
+    --gce-service-account <email>           Service account the GCE instance runs as.
+                                            Value: ${GCE_SERVICE_ACCOUNT:-project default}
 
     --temp-dir-loc                          Parent folder to build the temp dir used
                                             by bartender; note that this must be
@@ -482,6 +486,14 @@ do
       ;;
     --gce-arm-build)
       GCE_ARM_BUILD=true
+      ;;
+    --gce-service-account)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      GCE_SERVICE_ACCOUNT=$2
+      shift
       ;;
     --isa-tag)
       ISA_TAG="$2"
