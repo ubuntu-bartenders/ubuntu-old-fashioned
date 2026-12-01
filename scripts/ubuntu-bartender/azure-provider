@@ -39,6 +39,15 @@ function build-provider-destroy {
   az group delete --no-wait -y -g "$1" &> /dev/null
 }
 
+build-provider-exists() {
+  local exists
+  if ! exists=$(az group exists --name "$1" -o json); then
+    printf 'error: could not check whether Azure resource group %s exists\n' "$1" >&2
+    exit 1
+  fi
+  [[ $exists == true ]]
+}
+
 function build-provider-create {
   key_dir="$temp_dir/keys"
   echo "Generating SSH key in $key_dir"
@@ -47,6 +56,8 @@ function build-provider-create {
 
   echo "Creating $1 Resource Group and VM on Azure..."
   az group create -l "$AZURE_LOCATION" -g "$1" &> /dev/null
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
   # there can be a lag in resource group creation, which leads to VMs never getting made
   for attempt in $(seq 6); do
     rg_state=requested
@@ -82,8 +93,10 @@ function build-provider-download {
 }
 
 function build-provider-run {
-  args=$(echo -- $@ | sed 's/.*--//')
-  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- $args
+  # Skip the instance name and --. SSH needs one command string quoted for the remote shell.
+  local cmd
+  printf -v cmd '%q ' "${@:3}"
+  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- "$cmd"
 }
 
 function set-key-opt() {

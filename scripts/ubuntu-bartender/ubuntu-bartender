@@ -36,7 +36,7 @@
 
 # The Ubuntu Bartender requires the following executables to be in the PATH:
 
-dependencies="petname git"
+dependencies=git
 
 # Which we verify before moving on:
 
@@ -88,6 +88,13 @@ TEMP_DIR_LOC=$HOME
 
 # Prefix for output (tarball and log) paths
 OUTPUT_PREFIX=
+
+# Name of the build, used as is for the instance and all outputs. Defaults to
+# a petname with -ubuntu-bartender and -ubuntu-on-the-rocks suffixes.
+NAME=
+
+# GCS prefix to upload the outputs to instead of downloading a tarball (GCE only)
+GCS_OUTPUT_PREFIX=
 
 # Parse the name of the script to see if we can infer some variables
 
@@ -158,6 +165,7 @@ GCE_ARM_BUILD=false
 GCE_IMAGE_FAMILY="ubuntu-2404-lts-amd64"
 GCE_MACHINE_TYPE="n2-standard-2"
 GCE_ZONE="us-central1-a" # Low CO2 region with both ARM64 and AMD64 instances available
+GCE_SERVICE_ACCOUNT=
 
 # We also pull in explicitly set variables on the command line
 
@@ -240,6 +248,17 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
                                             after the build completes.
                                             Value: Cleanup? $SHOULD_CLEANUP
 
+    --name <name>                           Use <name> for the instance and as the base
+                                            name for the local log and tarball.
+                                            --output-prefix still applies to both local
+                                            filenames. Use 1-63 lowercase letters,
+                                            digits or hyphens. Start with a letter and
+                                            end with a letter or digit.
+                                            Without --name, the instance and log use
+                                            <petname>-ubuntu-bartender and the tarball
+                                            uses <petname>-ubuntu-on-the-rocks.
+                                            Value: ${NAME:-random petname}
+
     --aws-ami-name-filter <image-name>      Filter for finding an AWS ami by name
                                             defaults to Noble AMD64. This is
                                             the base for the builds. 
@@ -288,6 +307,22 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
 
     --gce-arm-build                         Short hand switch for safe arm64 defaults in GCE
                                             (This overrides both --gce-machine-type *and* --gce-image-family)
+
+    --gce-service-account <email>           Service account the GCE instance runs as.
+                                            Value: ${GCE_SERVICE_ACCOUNT:-project default}
+
+    --gcs-output-prefix <gs://bucket/[prefix]>
+                                            Have the GCE instance upload each build output
+                                            file as its own object under <prefix><name>/
+                                            (<prefix><petname>-ubuntu-on-the-rocks/
+                                            without --name) instead of downloading a
+                                            tarball. The build name is appended directly:
+                                            with --name foo, gs://bucket/builds/ gives
+                                            gs://bucket/builds/foo/, while gs://bucket/test-
+                                            gives gs://bucket/test-foo/.
+                                            Requires --build-provider gce.
+                                            The instance is given the storage-rw scope.
+                                            Value: ${GCS_OUTPUT_PREFIX:-None}
 
     --temp-dir-loc                          Parent folder to build the temp dir used
                                             by bartender; note that this must be
@@ -410,6 +445,14 @@ do
     --no-cleanup)
       SHOULD_CLEANUP=NO
       ;;
+    --name)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      NAME=$2
+      shift
+      ;;
     --aws-ami-name-filter)
       AWS_AMI_NAME_FILTER="$2"
       shift
@@ -459,6 +502,22 @@ do
       ;;
     --gce-arm-build)
       GCE_ARM_BUILD=true
+      ;;
+    --gce-service-account)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      GCE_SERVICE_ACCOUNT=$2
+      shift
+      ;;
+    --gcs-output-prefix)
+      if (( $# < 2 )); then
+        printf 'error: %s requires an argument\n' "$1" >&2
+        exit 1
+      fi
+      GCS_OUTPUT_PREFIX=$2
+      shift
       ;;
     --isa-tag)
       ISA_TAG="$2"
@@ -524,6 +583,30 @@ then
   BUILD_PROVIDER="gce"
 fi
 
+# A DNS label, which is what GCE, LXD and Multipass accept as instance names
+name_re='^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+if [[ -n $NAME && ! $NAME =~ $name_re ]]; then
+  printf 'error: --name must be 1-63 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen\n' >&2
+  exit 1
+fi
+
+if [[ -z $NAME ]] && ! command -v petname >/dev/null; then
+  printf 'error: petname not found in PATH; install it or pass --name\n' >&2
+  exit 1
+fi
+
+gcs_prefix_re='^gs://[^/]+/'
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  if [[ $BUILD_PROVIDER != gce ]]; then
+    printf 'error: --gcs-output-prefix requires --build-provider gce\n' >&2
+    exit 1
+  fi
+  if [[ ! $GCS_OUTPUT_PREFIX =~ $gcs_prefix_re ]]; then
+    printf 'error: --gcs-output-prefix must be of the form gs://<bucket>/[prefix]\n' >&2
+    exit 1
+  fi
+fi
+
 AWS_AMI_NAME_FILTER="ubuntu/images-testing/hvm-ssd-gp3/ubuntu-noble-daily-${AWS_ARCH}-server-*"
 
 # Verify that the specified build provider is available and ready
@@ -554,14 +637,32 @@ fi
 
 # Let's build all the things!
 
+if [[ -n $NAME ]]; then
+  bartender_name=$NAME
+  output_name=$NAME
+else
+  pet=$(petname)
+  bartender_name=$pet-ubuntu-bartender
+  output_name=$pet-ubuntu-on-the-rocks
+fi
+drink_name=$OUTPUT_PREFIX$output_name.tar.gz
+
+if build-provider-exists "$bartender_name"; then
+  printf 'error: name %s is already in use on %s\n' "$bartender_name" "$BUILD_PROVIDER" >&2
+  exit 1
+fi
+
 temp_dir=$(mktemp --tmpdir="$TEMP_DIR_LOC" --directory ubuntu-bartender-multipass.XXXXXXXXXX)
-bartender_name=$(petname)-ubuntu-bartender
-drink_name=${OUTPUT_PREFIX}${bartender_name/-bartender/-on-the-rocks.tar.gz}
+
+# Only run provider cleanup after the create command succeeds.
+instance_created=false
 
 function cleanup {
   echo "Cleaning up..."
   rm -rf $temp_dir
-  build-provider-destroy $bartender_name
+  if [[ $instance_created == true ]]; then
+    build-provider-destroy "$bartender_name"
+  fi
 }
 
 if [ "$SHOULD_CLEANUP" = "YES" ]
@@ -570,6 +671,21 @@ then
 fi
 
 build-provider-create $bartender_name
+
+# Verify gcloud and write access to the target now rather than after the build
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  gcs_dest=$GCS_OUTPUT_PREFIX$output_name/
+  gcs_probe=$gcs_dest.bartender-write-check
+  echo "Checking write access to $gcs_dest..."
+  if ! build-provider-run "$bartender_name" -- sudo gcloud storage cp --no-user-output-enabled - "$gcs_probe" </dev/null; then
+    printf 'error: cannot write to %s from %s\n' "$gcs_dest" "$bartender_name" >&2
+    exit 1
+  fi
+  if ! build-provider-run "$bartender_name" -- sudo gcloud storage rm --no-user-output-enabled "$gcs_probe"; then
+    printf 'error: cannot remove probe object %s from %s\n' "$gcs_probe" "$bartender_name" >&2
+    exit 1
+  fi
+fi
 
 (
   echo "Preparing ingredients... in $temp_dir"
@@ -727,6 +843,11 @@ echo "(See progress in $log_file)"
 set -o pipefail
 build-provider-run $bartender_name -- bash mix-old-fashioned </dev/null |& tee "$log_file" >$log_console
 
-echo "Pouring $drink_name..."
-build-provider-run $bartender_name -- sudo tar czf drink.tar.gz build.output
-build-provider-download $bartender_name drink.tar.gz $drink_name
+if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+  echo "Pouring into $gcs_dest..."
+  build-provider-run "$bartender_name" -- sudo gcloud storage cp 'build.output/*' "$gcs_dest"
+else
+  echo "Pouring $drink_name..."
+  build-provider-run "$bartender_name" -- sudo tar czf drink.tar.gz build.output
+  build-provider-download "$bartender_name" drink.tar.gz "$drink_name"
+fi

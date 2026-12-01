@@ -33,6 +33,15 @@ function build-provider-destroy {
   gcloud compute instances delete "$1" --zone="$GCE_ZONE" --delete-disks=all --quiet
 }
 
+build-provider-exists() {
+  local names
+  if ! names=$(gcloud compute instances list --zones="$GCE_ZONE" --filter="name=$1" --format='value(name)'); then
+    printf 'error: failed to check whether %s exists on GCE\n' "$1" >&2
+    exit 1
+  fi
+  grep -qxF -- "$1" <<< "$names"
+}
+
 function build-provider-create {
   key_dir="$temp_dir/keys"
   echo "Generating SSH key in $key_dir"
@@ -42,16 +51,26 @@ function build-provider-create {
   printf "ubuntu:%s" "$(cat $temp_dir/keys/ubuntu.pub)" > "$temp_dir/keys/metadata"
 
   echo "Creating $1 on GCE..."
-  ip_addr=$(gcloud compute instances create "$1" \
-     --image-family="$GCE_IMAGE_FAMILY" \
-     --image-project ubuntu-os-cloud \
-     --metadata-from-file=ssh-keys="$temp_dir/keys/metadata" \
-     --boot-disk-size=50GB \
-     --boot-disk-type=pd-ssd \
-     --machine-type="$GCE_MACHINE_TYPE" \
-     --zone="$GCE_ZONE" \
-     --format='csv[no-heading](EXTERNAL_IP)'
+  local -a create_args=(
+    --image-family="$GCE_IMAGE_FAMILY"
+    --image-project=ubuntu-os-cloud
+    --metadata-from-file=ssh-keys="$temp_dir/keys/metadata"
+    --boot-disk-size=50GB
+    --boot-disk-type=pd-ssd
+    --machine-type="$GCE_MACHINE_TYPE"
+    --zone="$GCE_ZONE"
+    --format='csv[no-heading](EXTERNAL_IP)'
   )
+  if [[ -n $GCE_SERVICE_ACCOUNT ]]; then
+    create_args+=(--service-account="$GCE_SERVICE_ACCOUNT")
+  fi
+  if [[ -n $GCS_OUTPUT_PREFIX ]]; then
+    # The default scopes only allow reading from GCS
+    create_args+=(--scopes=default,storage-rw)
+  fi
+  ip_addr=$(gcloud compute instances create "$1" "${create_args[@]}")
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
 
   _wait-instance-connectable
 }
@@ -65,8 +84,10 @@ function build-provider-download {
 }
 
 function build-provider-run {
-  args=$(echo -- "$@" | sed 's/.*--//')
-  ssh $(set-key-opt) "ubuntu@$ip_addr" -- $args
+  # Skip the instance name and --. SSH needs one command string quoted for the remote shell.
+  local cmd
+  printf -v cmd '%q ' "${@:3}"
+  ssh $(set-key-opt) "ubuntu@$ip_addr" -- "$cmd"
 }
 
 function set-key-opt() {

@@ -71,6 +71,11 @@ function build-provider-destroy {
   fi
 }
 
+build-provider-exists() {
+  # AWS names are tags and need not be unique. Cleanup uses the instance ID.
+  return 1
+}
+
 function build-provider-create {
   echo "Creating $1 on AWS... with profile ${AWS_PROFILE} in region ${region} using ${AWS_KEYPAIR_NAME} keypair"
   instance_id=$(aws --output json --region "$region" \
@@ -82,6 +87,12 @@ function build-provider-create {
                     --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=60,VolumeType=gp3}" \
                     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$1}]" |
                   jq -r '.Instances[0].InstanceId')
+  if [[ -z $instance_id || $instance_id == null ]]; then
+    printf 'error: AWS returned no instance ID for %s\n' "$1" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2034 # read by cleanup in ubuntu-bartender
+  instance_created=true
   _wait-instance-running
   ip_addr=$(aws --profile $AWS_PROFILE --output json --region "$region" \
                 ec2 describe-instances \
@@ -99,8 +110,10 @@ function build-provider-download {
 }
 
 function build-provider-run {
-  args=$(echo -- $@ | sed 's/.*--//')
-  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- $args
+  # Skip the instance name and --. SSH needs one command string quoted for the remote shell.
+  local cmd
+  printf -v cmd '%q ' "${@:3}"
+  ssh $(set-key-opt) -qo StrictHostKeyChecking=no "ubuntu@$ip_addr" -- "$cmd"
 }
 
 function set-key-opt() {
