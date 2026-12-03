@@ -331,6 +331,10 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
                                             Value: $TEMP_DIR_LOC
     --print-build                          Also print the remote build output to stdout.
 
+    --no-log                               Don't write a build log file. Use with
+                                            --print-build to print the remote build
+                                            output to stdout; otherwise it is discarded.
+
     --help                                  Print this help message.
 
 Options specified after '--' separator are used by Ubuntu Old Fashioned directly.
@@ -535,6 +539,9 @@ do
       ;;
     --print-build)
       PRINT_BUILD=1
+      ;;
+    --no-log)
+      NO_LOG=1
       ;;
     --)
       shift
@@ -835,13 +842,18 @@ EOF
 )
 
 log_file=${OUTPUT_PREFIX}${bartender_name}.log
+if [[ -v NO_LOG ]]; then
+    log_file=/dev/null
+fi
 log_console=/dev/null
 if [[ -v PRINT_BUILD ]]; then
     log_console=/dev/stdout
 fi
 
 echo "Mixing drink..."
-echo "(See progress in $log_file)"
+if [[ ! -v NO_LOG ]]; then
+    echo "(See progress in $log_file)"
+fi
 set -o pipefail
 build-provider-run $bartender_name -- bash mix-old-fashioned </dev/null |& tee "$log_file" >$log_console
 
