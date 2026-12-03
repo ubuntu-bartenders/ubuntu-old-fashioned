@@ -329,6 +329,8 @@ usage: $0 [<options>] -- --series <series> [<ubuntu-old-fashioned-options>]
                                             a directory that multipass (a strictly-
                                             confined snap) can access
                                             Value: $TEMP_DIR_LOC
+    --print-build                          Also print the remote build output to stdout.
+
     --help                                  Print this help message.
 
 Options specified after '--' separator are used by Ubuntu Old Fashioned directly.
